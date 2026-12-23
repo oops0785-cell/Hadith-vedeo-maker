@@ -1,1 +1,85 @@
+name: Hadith Video Generator
 
+on:
+  workflow_dispatch:
+    inputs:
+      hadith_text:
+        description: 'Hadith Text'
+        required: true
+        default: 'قَالَ رَسُولُ اللَّهِ ﷺ: الكَلِمَةُ الطَّيِّبَةُ صَدَقَةٌ'
+      narrator:
+        description: 'Narrator'
+        required: true
+        default: 'متفق عليه'
+      voice:
+        description: 'Arabic Voice'
+        required: true
+        default: 'ar-SA-HamedNeural'
+
+jobs:
+  build-video:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-amiri python3-pip
+          pip install edge-tts pillow arabic-reshaper python-bidi
+
+      - name: Generate Video
+        env:
+          HADITH: ${{ github.event.inputs.hadith_text }}
+          NARRATOR: ${{ github.event.inputs.narrator }}
+          VOICE: ${{ github.event.inputs.voice }}
+        run: |
+          cat << 'EOF' > make_video.py
+          import os, subprocess, textwrap
+          from PIL import Image, ImageDraw, ImageFont
+          import arabic_reshaper
+          from bidi.algorithm import get_display
+
+          hadith = os.environ['HADITH']
+          narrator = os.environ['NARRATOR']
+          voice = os.environ['VOICE']
+
+          full_speech = f"{hadith}. {narrator}"
+          subprocess.run(["edge-tts", "--voice", voice, "--text", full_speech, "--write-media", "voice.mp3"], check=True)
+
+          W, H = 1080, 1920
+          img = Image.new("RGB", (W, H), color=(18, 28, 38))
+          draw = ImageDraw.Draw(img)
+          draw.rectangle([50, 50, W-50, H-50], outline=(212, 175, 55), width=6)
+
+          font_main = ImageFont.truetype("/usr/share/fonts/truetype/amiri/Amiri-Bold.ttf", 68)
+          font_sub = ImageFont.truetype("/usr/share/fonts/truetype/amiri/Amiri-Regular.ttf", 48)
+
+          lines = textwrap.wrap(hadith, width=28)
+          y_text = H // 2 - (len(lines) * 55)
+
+          for line in lines:
+              reshaped = arabic_reshaper.reshape(line)
+              bidi_text = get_display(reshaped)
+              bbox = draw.textbbox((0, 0), bidi_text, font=font_main)
+              w_text = bbox[2] - bbox[0]
+              draw.text(((W - w_text) / 2, y_text), bidi_text, font=font_main, fill=(255, 255, 255))
+              y_text += 110
+
+          reshaped_nar = get_display(arabic_reshaper.reshape(f"({narrator})"))
+          bbox_n = draw.textbbox((0, 0), reshaped_nar, font=font_sub)
+          draw.text(((W - (bbox_n[2] - bbox_n[0])) / 2, y_text + 60), reshaped_nar, font=font_sub, fill=(212, 175, 55))
+
+          img.save("frame.png")
+
+          subprocess.run([
+              "ffmpeg", "-y", "-loop", "1", "-i", "frame.png", "-i", "voice.mp3",
+              "-c:v", "libx264", "-tune", "stillimage", "-c:a", "aac", "-b:a", "192k",
+              "-pix_fmt", "yuv420p", "-shortest", "hadith_video.mp4"
+          ], check=True)
+          EOF
+          python3 make_video.py
+
+      - name: Upload Video
+        uses: actions/upload-artifact@v4
+        with:
+          name: hadith-video-mp4
+          path: hadith_video.mp4
